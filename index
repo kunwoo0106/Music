@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>신서중학교 피아노 앱</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.7.77/Tone.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            touch-action: manipulation;
+        }
+        .key.active, .key-black.active {
+            background-color: #60a5fa; /* 활성화 시 파란색 */
+            transform: scale(0.98);
+        }
+        .key-label {
+            position: absolute;
+            bottom: 8px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 14px;
+            font-weight: 500;
+            color: #4b5563;
+            pointer-events: none;
+        }
+        .key-black .key-label {
+            color: #d1d5db;
+        }
+        #staff {
+            display: block;
+            margin: 0 auto;
+            background-color: #f9fafb;
+            border-radius: 8px;
+            border: 1px solid #e5e7eb;
+        }
+        .shortcut-key {
+            font-size: 11px;
+            color: #9ca3af;
+            margin-top: 2px;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-5xl mx-auto bg-white rounded-xl shadow-lg p-6">
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-2">신서중학교 피아노 앱</h1>
+        <p class="text-center text-gray-500 mb-4">마우스 또는 키보드로 연주해 보세요.</p>
+
+        <!-- 오선 악보 -->
+        <div class="mb-4">
+            <svg id="staff" width="100%" height="150" viewBox="0 0 800 150"></svg>
+        </div>
+
+        <!-- 컨트롤 패널 -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6 text-center">
+            <!-- 피아노 컨트롤 -->
+            <div class="bg-gray-50 p-4 rounded-lg">
+                <h3 class="font-semibold mb-2 text-gray-700">피아노 설정</h3>
+                <div class="flex items-center justify-center space-x-4">
+                    <div class="flex items-center space-x-2">
+                        <label for="octaveSelect" class="text-sm font-medium text-gray-700">옥타브:</label>
+                        <select id="octaveSelect" class="rounded-md border-gray-300 shadow-sm focus:border-indigo-300 focus:ring focus:ring-indigo-200 focus:ring-opacity-50">
+                            <option value="4" selected>4</option>
+                            <option value="5">5</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center space-x-2">
+                        <label for="volumeSlider" class="text-sm font-medium text-gray-700">볼륨:</label>
+                        <input type="range" id="volumeSlider" min="-30" max="0" value="-6" class="w-24">
+                    </div>
+                </div>
+            </div>
+            <!-- 메트로놈 컨트롤 -->
+            <div class="bg-gray-50 p-4 rounded-lg">
+                <h3 class="font-semibold mb-2 text-gray-700">메트로놈</h3>
+                 <div class="flex items-center justify-center space-x-4">
+                    <button id="metronomeToggle" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition">시작</button>
+                    <div class="flex flex-col items-start">
+                         <label for="metroTempo" class="text-sm font-medium text-gray-700">템포: <span id="metroTempoLabel">120</span> BPM</label>
+                         <input type="range" id="metroTempo" min="40" max="200" value="120" class="w-28">
+                    </div>
+                     <div class="flex flex-col items-start">
+                         <label for="metroVolume" class="text-sm font-medium text-gray-700">볼륨</label>
+                         <input type="range" id="metroVolume" min="-30" max="0" value="-10" class="w-24">
+                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 피아노 건반 -->
+        <div id="piano" class="relative flex justify-center h-64 select-none">
+            <!-- 건반은 JavaScript로 생성됩니다 -->
+        </div>
+    </div>
+
+    <script>
+        // --- 오디오 컨텍스트 및 신디사이저 설정 ---
+        const synth = new Tone.PolySynth(Tone.Synth).toDestination();
+        // 메트로놈 소리를 나무 클릭 소리와 비슷하게 변경
+        const metronomeSynth = new Tone.MembraneSynth({
+            pitchDecay: 0.008,
+            octaves: 7,
+            envelope: { attack: 0.001, decay: 0.15, sustain: 0 }
+        }).toDestination();
+        let metronomeLoop;
+
+        // --- DOM 요소 ---
+        const piano = document.getElementById('piano');
+        const octaveSelect = document.getElementById('octaveSelect');
+        const volumeSlider = document.getElementById('volumeSlider');
+        const staffSvg = document.getElementById('staff');
+        
+        const metronomeToggle = document.getElementById('metronomeToggle');
+        const metroTempo = document.getElementById('metroTempo');
+        const metroTempoLabel = document.getElementById('metroTempoLabel');
+        const metroVolume = document.getElementById('metroVolume');
+
+        // --- 상태 변수 ---
+        let currentOctave = 4;
+        let isMetronomeOn = false;
+        const pressedKeys = new Set(); // 현재 눌린 키보드 키를 추적
+
+        // --- 상수 및 맵 ---
+        const NOTE_TO_STAFF_POS = {
+            'C4': 80, 'D4': 75, 'E4': 70, 'F4': 65, 'G4': 60, 'A4': 55, 'B4': 50,
+            'C5': 45, 'D5': 40, 'E5': 35, 'F5': 30, 'G5': 25, 'A5': 20, 'B5': 15,
+            'C6': 10
+        };
+        
+        // 키보드 단축키 매핑
+        const KEY_TO_NOTE = {
+            'a': 'C', 'w': 'C#', 's': 'D', 'e': 'D#', 'd': 'E', 'f': 'F',
+            't': 'F#', 'g': 'G', 'y': 'G#', 'h': 'A', 'u': 'A#', 'j': 'B',
+            'k': 'C_next' // 다음 옥타브 도
+        };
+        // 단축키 표시를 위한 역방향 맵
+        const NOTE_TO_KEY = Object.fromEntries(Object.entries(KEY_TO_NOTE).map(([k, v]) => [v, k.toUpperCase()]));
+
+
+        // --- 오선 악보 그리기 ---
+        function drawStaff() {
+            staffSvg.innerHTML = `
+                <text x="10" y="65" font-size="70" font-family="serif">&#119070;</text>
+                ${[...Array(5)].map((_, i) => `<line x1="0" y1="${30 + i * 10}" x2="800" y2="${30 + i * 10}" stroke="#374151" stroke-width="1.5"></line>`).join('')}
+                <g id="notes-group"></g>
+            `;
+        }
+        
+        function drawNoteOnStaff(note) {
+            const baseNoteWithOctave = note.replace('#', '');
+            let yPos = NOTE_TO_STAFF_POS[baseNoteWithOctave];
+            if (yPos === undefined) return;
+
+            const notesGroup = staffSvg.querySelector('#notes-group');
+            const noteId = `note-${note.replace('#', 's')}`;
+            if (document.getElementById(noteId)) return;
+
+            const noteGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            noteGroup.setAttribute('id', noteId);
+            
+            let noteX = 130;
+            
+            if (note.includes('#')) {
+                const sharp = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                sharp.setAttribute('x', noteX - 22);
+                sharp.setAttribute('y', yPos + 5);
+                sharp.setAttribute('font-size', '24');
+                sharp.textContent = '♯';
+                noteGroup.appendChild(sharp);
+            }
+
+            const ledgerLinesY = [];
+            if (yPos >= 80) { ledgerLinesY.push(80); }
+            if (yPos <= 20) { ledgerLinesY.push(20); }
+            if (yPos <= 10) { ledgerLinesY.push(10); }
+
+            ledgerLinesY.forEach(lineY => {
+                const ledgerLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                ledgerLine.setAttribute('x1', noteX - 10);
+                ledgerLine.setAttribute('y1', lineY);
+                ledgerLine.setAttribute('x2', noteX + 10);
+                ledgerLine.setAttribute('y2', lineY);
+                ledgerLine.setAttribute('stroke', '#374151');
+                ledgerLine.setAttribute('stroke-width', '2');
+                noteGroup.appendChild(ledgerLine);
+            });
+
+            const noteHead = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+            noteHead.setAttribute('cx', noteX);
+            noteHead.setAttribute('cy', yPos);
+            noteHead.setAttribute('rx', '6');
+            noteHead.setAttribute('ry', '4.5');
+            noteHead.setAttribute('transform', `rotate(-20, ${noteX}, ${yPos})`);
+            noteGroup.appendChild(noteHead);
+            
+            notesGroup.appendChild(noteGroup);
+        }
+
+        function removeNoteFromStaff(note) {
+            const noteId = `note-${note.replace('#', 's')}`;
+            const noteElement = document.getElementById(noteId);
+            if (noteElement) {
+                noteElement.remove();
+            }
+        }
+
+        // --- 피아노 건반 생성 ---
+        function generateKeys(octave) {
+            piano.innerHTML = '';
+            const notes = ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'C'];
+            const sharps = {'C': 'C#', 'D': 'D#', 'F': 'F#', 'G': 'G#', 'A': 'A#'};
+
+            notes.forEach((note, i) => {
+                const isNextOctaveC = (note === 'C' && i === 7);
+                const currentNoteOctave = isNextOctaveC ? octave + 1 : octave;
+                const noteName = `${note}${currentNoteOctave}`;
+                
+                const keyElement = document.createElement('div');
+                keyElement.classList.add('key', 'relative', 'w-10', 'h-full', 'border-2', 'border-gray-300', 'bg-white', 'rounded-b-md', 'cursor-pointer', 'transition-transform', 'duration-75', 'flex', 'flex-col', 'justify-end', 'items-center', 'pb-2');
+                keyElement.dataset.note = noteName;
+                
+                const label = document.createElement('span');
+                label.classList.add('key-label');
+                label.innerHTML = `${note}<br><span class="shortcut-key">${NOTE_TO_KEY[isNextOctaveC ? 'C_next' : note] || ''}</span>`;
+                keyElement.appendChild(label);
+                piano.appendChild(keyElement);
+
+                if (sharps[note] && i < 7) {
+                    const sharpNoteName = `${sharps[note]}${currentNoteOctave}`;
+                    const sharpElement = document.createElement('div');
+                    sharpElement.classList.add('key-black', 'absolute', 'w-6', 'h-40', 'bg-gray-800', 'rounded-b-md', 'z-10', 'cursor-pointer', 'transition-transform', 'duration-75', 'flex', 'flex-col', 'justify-end', 'items-center', 'pb-2');
+                    setTimeout(() => {
+                        sharpElement.style.left = `${keyElement.offsetLeft + 26}px`;
+                    }, 0);
+                    sharpElement.dataset.note = sharpNoteName;
+                    
+                    const sharpLabel = document.createElement('span');
+                    sharpLabel.classList.add('key-label');
+                    sharpLabel.innerHTML = `${sharps[note]}<br><span class="shortcut-key">${NOTE_TO_KEY[sharps[note]] || ''}</span>`;
+                    sharpElement.appendChild(sharpLabel);
+                    piano.appendChild(sharpElement);
+                }
+            });
+        }
+
+        // --- 음 연주 함수 ---
+        async function playNote(note) {
+            if (!note) return;
+            if (Tone.context.state !== 'running') {
+                await Tone.start();
+            }
+            synth.triggerAttack(note, Tone.now());
+            const keyElement = piano.querySelector(`[data-note="${note}"]`);
+            if (keyElement) keyElement.classList.add('active');
+            drawNoteOnStaff(note);
+        }
+
+        function stopNote(note) {
+            if (!note) return;
+            synth.triggerRelease(note, Tone.now() + 0.1);
+            const keyElement = piano.querySelector(`[data-note="${note}"]`);
+            if (keyElement) keyElement.classList.remove('active');
+            removeNoteFromStaff(note);
+        }
+
+        // --- 디바운스 헬퍼 함수 ---
+        function debounce(func, wait = 100) {
+            let timeout;
+            return function(...args) {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => {
+                    func.apply(this, args);
+                }, wait);
+            };
+        }
+
+        // --- 이벤트 리스너 ---
+        octaveSelect.addEventListener('change', (e) => {
+            currentOctave = parseInt(e.target.value);
+            generateKeys(currentOctave);
+        });
+
+        volumeSlider.addEventListener('input', (e) => { synth.volume.value = e.target.value; });
+
+        ['mousedown', 'touchstart'].forEach(evt => {
+            piano.addEventListener(evt, e => {
+                if (e.target.dataset.note) {
+                    if (evt === 'touchstart') e.preventDefault();
+                    playNote(e.target.dataset.note);
+                }
+            });
+        });
+        ['mouseup', 'touchend', 'mouseout'].forEach(evt => {
+            piano.addEventListener(evt, e => {
+                if (e.target.dataset.note) {
+                    stopNote(e.target.dataset.note);
+                }
+            });
+        });
+
+        metronomeToggle.addEventListener('click', async () => {
+            if (Tone.context.state !== 'running') {
+                await Tone.start();
+            }
+            isMetronomeOn = !isMetronomeOn;
+            if (isMetronomeOn) {
+                Tone.Transport.start();
+                metronomeToggle.textContent = '정지';
+                metronomeToggle.classList.replace('bg-blue-500', 'bg-red-500');
+            } else {
+                Tone.Transport.stop();
+                metronomeToggle.textContent = '시작';
+                metronomeToggle.classList.replace('bg-red-500', 'bg-blue-500');
+            }
+        });
+        metroTempo.addEventListener('input', e => {
+            Tone.Transport.bpm.value = e.target.value;
+            metroTempoLabel.textContent = e.target.value;
+        });
+        metroVolume.addEventListener('input', e => { metronomeSynth.volume.value = e.target.value; });
+        
+        window.addEventListener('resize', debounce(() => {
+            generateKeys(currentOctave);
+        }));
+
+        // 키보드 입력 이벤트 리스너
+        document.addEventListener('keydown', (e) => {
+            const key = e.key.toLowerCase();
+            if (KEY_TO_NOTE[key] && !pressedKeys.has(key)) {
+                pressedKeys.add(key);
+                let note = KEY_TO_NOTE[key];
+                let octave = currentOctave;
+                if (note === 'C_next') {
+                    note = 'C';
+                    octave++;
+                }
+                playNote(`${note}${octave}`);
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            const key = e.key.toLowerCase();
+            if (KEY_TO_NOTE[key]) {
+                pressedKeys.delete(key);
+                let note = KEY_TO_NOTE[key];
+                let octave = currentOctave;
+                if (note === 'C_next') {
+                    note = 'C';
+                    octave++;
+                }
+                stopNote(`${note}${octave}`);
+            }
+        });
+
+
+        // --- 초기화 ---
+        function initialize() {
+            currentOctave = parseInt(octaveSelect.value);
+            synth.volume.value = volumeSlider.value;
+            Tone.Transport.bpm.value = metroTempo.value;
+            metronomeSynth.volume.value = metroVolume.value;
+
+            metronomeLoop = new Tone.Loop(time => {
+                metronomeSynth.triggerAttackRelease('G5', '8n', time);
+            }, '4n').start(0);
+            
+            drawStaff();
+            generateKeys(currentOctave);
+        }
+
+        initialize();
+    </script>
+
+</body>
+</html>
+
